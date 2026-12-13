@@ -738,6 +738,10 @@
           (!isLogin ? '<p class="hint">Minimal 6 karakter.</p>' : '') + '</div>' +
         '<button class="btn primary" type="submit">' + (isLogin ? 'Masuk' : 'Buat akun') + '</button>' +
       '</form>' +
+      (isLogin
+        ? '<p class="auth-hint">Akun admin contoh: <b>' + esc(Store.auth.adminSeed.email) + '</b> · <b>' +
+          esc(Store.auth.adminSeed.password) + '</b></p>'
+        : '') +
       '</div></div>';
 
     return {
@@ -772,7 +776,7 @@
             } else {
               var account = await Store.auth.login(data);
               toast('Selamat datang, ' + account.name.split(' ')[0] + '.', 'ok');
-              location.hash = '#/beranda';
+              location.hash = account.role === 'admin' ? '#/admin' : '#/beranda';
             }
           } catch (err) {
             note.textContent = err.message || 'Terjadi kesalahan.';
@@ -796,6 +800,351 @@
     };
   }
 
+  /* ------------------------------------------------------------------ panel admin */
+
+  var adminState = { q: '', type: 'all' };
+
+  function adminShell(key, title, subtitle, body, headActions) {
+    var user = Store.auth.current();
+    var nav = [
+      ['dasbor', '#/admin', 'Dasbor', '▦'],
+      ['koleksi', '#/admin/koleksi', 'Koleksi', '▤'],
+      ['anggota', '#/admin/anggota', 'Anggota', '☺'],
+      ['pinjaman', '#/admin/pinjaman', 'Pinjaman', '⇄'],
+      ['lini-masa', '#/admin/lini-masa', 'Lini Masa', '◷']
+    ];
+    return '<div class="admin-shell">' +
+      '<aside class="admin-side">' +
+        '<a class="admin-brand" href="#/admin">' +
+          '<span class="admin-logo">P</span>' +
+          '<span class="admin-word">Pustakaku<em>admin</em></span>' +
+        '</a>' +
+        '<nav class="admin-nav">' + nav.map(function (n) {
+          return '<a href="' + n[1] + '" class="' + (n[0] === key ? 'active' : '') + '">' +
+            '<i>' + n[3] + '</i>' + n[2] + '</a>';
+        }).join('') + '</nav>' +
+        '<div class="admin-side-foot">' +
+          '<a class="admin-side-link" href="#/beranda">← Lihat situs</a>' +
+          '<button class="admin-side-link danger" data-action="logout">Keluar</button>' +
+        '</div>' +
+      '</aside>' +
+      '<div class="admin-main">' +
+        '<header class="admin-top">' +
+          '<div><h1>' + esc(title) + '</h1><p>' + esc(subtitle) + '</p></div>' +
+          '<div class="admin-top-right">' + (headActions || '') +
+            '<div class="admin-who">' +
+              '<span class="admin-ava">' + esc(initialsOf(user.name)) + '</span>' +
+              '<div><strong>' + esc(user.name) + '</strong><span>Admin</span></div>' +
+            '</div>' +
+          '</div>' +
+        '</header>' +
+        '<div class="admin-body">' + body + '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function adminDash() {
+    var s = Store.admin.stats();
+    var loans = Store.admin.loans().slice(0, 5);
+    var feed = Store.admin.feed().slice(0, 5);
+    var cards = [
+      ['Koleksi', s.items, s.books + ' buku · ' + s.videos + ' video · ' + s.audios + ' audio'],
+      ['Anggota', s.users, s.admins + ' admin terdaftar'],
+      ['Pinjaman aktif', s.activeLoans, 'batas 7 hari per buku'],
+      ['Postingan', s.posts, 'tampil di lini masa']
+    ];
+    var body =
+      '<div class="stat-grid">' + cards.map(function (c) {
+        return '<div class="stat-card"><span class="stat-label">' + c[0] + '</span>' +
+          '<strong class="stat-value">' + c[1] + '</strong>' +
+          '<span class="stat-note">' + esc(c[2]) + '</span></div>';
+      }).join('') + '</div>' +
+      '<div class="admin-cols">' +
+        '<section class="panel"><div class="panel-head"><h2>Pinjaman terbaru</h2>' +
+          '<a href="#/admin/pinjaman" class="panel-link">Semua</a></div>' +
+          (loans.length
+            ? '<div class="mini-list">' + loans.map(function (l) {
+              var d = daysLeft(l.dueAt);
+              return '<div class="mini-row"><div><strong>' + esc(l.item.title) + '</strong>' +
+                '<span>' + esc(l.userName) + '</span></div>' +
+                '<span class="badge ' + d.kind + '">' + esc(d.text) + '</span></div>';
+            }).join('') + '</div>'
+            : '<p class="panel-empty">Belum ada pinjaman terbaru.</p>') +
+        '</section>' +
+        '<section class="panel"><div class="panel-head"><h2>Aktivitas terbaru</h2>' +
+          '<a href="#/admin/lini-masa" class="panel-link">Semua</a></div>' +
+          (feed.length
+            ? '<div class="mini-list">' + feed.map(function (p) {
+              return '<div class="mini-row"><div><strong>' + esc(p.name) + '</strong>' +
+                '<span>' + esc(p.action) + ' — ' + esc(p.item.title) + '</span></div>' +
+                '<span class="mini-time">' + esc(relTime(p.ts)) + '</span></div>';
+            }).join('') + '</div>'
+            : '<p class="panel-empty">Belum ada aktivitas.</p>') +
+        '</section>' +
+      '</div>';
+
+    return {
+      html: adminShell('dasbor', 'Dasbor', 'Ringkasan koleksi, anggota, dan aktivitas Pustakaku.', body,
+        '<a class="abtn primary" href="#/admin/koleksi/baru">+ Tambah koleksi</a>'),
+      title: 'Dasbor Admin — Pustakaku',
+      mount: function () {}
+    };
+  }
+
+  function adminRows() {
+    var rows = Store.catalog.list({ q: adminState.q, type: adminState.type, sort: 'title' });
+    if (!rows.length) return '<tr><td colspan="7" class="tbl-empty">Tidak ada koleksi yang cocok.</td></tr>';
+    return rows.map(function (it) {
+      return '<tr>' +
+        '<td><div class="tbl-cover" style="' + coverStyle(it) + '">' +
+          '<span>' + esc(it.title.charAt(0)) + '</span></div></td>' +
+        '<td><div class="tbl-title">' + esc(it.title) + '</div>' +
+          '<div class="tbl-sub">' + esc(it.author) + '</div></td>' +
+        '<td><span class="chip chip-' + it.type + '">' + Store.catalog.typeLabel(it.type) + '</span></td>' +
+        '<td class="col-md">' + esc(it.category) + '</td>' +
+        '<td class="col-md">' + it.year + '</td>' +
+        '<td class="col-md">' + (it.rating || 0).toFixed(1) + '</td>' +
+        '<td class="tbl-actions">' +
+          '<a class="abtn sm" href="#/admin/koleksi/' + it.id + '">Ubah</a>' +
+          '<button class="abtn sm danger" data-action="admin-del-item" data-id="' + it.id + '">Hapus</button>' +
+        '</td></tr>';
+    }).join('');
+  }
+
+  function adminKoleksi() {
+    var body =
+      '<div class="admin-toolbar">' +
+        '<input id="ak-q" class="ainput" type="search" placeholder="Cari judul atau penulis" value="' + esc(adminState.q) + '">' +
+        '<select id="ak-type" class="ainput" aria-label="Jenis koleksi">' +
+          [['all', 'Semua jenis'], ['book', 'Buku'], ['video', 'Video'], ['audio', 'Audio']].map(function (o) {
+            return '<option value="' + o[0] + '"' + (adminState.type === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+          }).join('') +
+        '</select>' +
+        '<span class="admin-count" id="ak-count"></span>' +
+        '<a class="abtn primary" href="#/admin/koleksi/baru">+ Tambah koleksi</a>' +
+      '</div>' +
+      '<div class="panel table-wrap">' +
+        '<table class="atable"><thead><tr>' +
+          '<th></th><th>Judul</th><th>Jenis</th>' +
+          '<th class="col-md">Kategori</th><th class="col-md">Tahun</th><th class="col-md">Rating</th><th>Aksi</th>' +
+        '</tr></thead><tbody id="ak-rows">' + adminRows() + '</tbody></table>' +
+      '</div>';
+
+    return {
+      html: adminShell('koleksi', 'Koleksi', 'Tambah, ubah, dan hapus isi katalog.', body),
+      title: 'Koleksi — Admin Pustakaku',
+      mount: function () {
+        var q = document.getElementById('ak-q');
+        var type = document.getElementById('ak-type');
+        function refresh() {
+          document.getElementById('ak-rows').innerHTML = adminRows();
+          document.getElementById('ak-count').textContent =
+            Store.catalog.list({ q: adminState.q, type: adminState.type }).length + ' koleksi';
+        }
+        q.addEventListener('input', function () { adminState.q = q.value; refresh(); });
+        type.addEventListener('change', function () { adminState.type = type.value; refresh(); });
+        refresh();
+      }
+    };
+  }
+
+  function adminItemForm(id) {
+    var existing = id ? Store.catalog.get(id) : null;
+    if (id && !existing) return notFound();
+    var it = existing || {
+      type: 'book', title: '', author: '', publisher: '', year: new Date().getFullYear(),
+      category: '', rating: 0, synopsis: '', content: [], duration: '', featured: false
+    };
+    var cats = Store.catalog.facets().categories;
+
+    var body =
+      '<form class="panel aform" id="item-form" novalidate data-id="' + (existing ? existing.id : '') + '">' +
+        '<div class="aform-grid">' +
+          '<div class="afield"><label for="f-type">Jenis koleksi</label>' +
+            '<select id="f-type" name="type">' +
+              [['book', 'Buku'], ['video', 'Video'], ['audio', 'Audio']].map(function (o) {
+                return '<option value="' + o[0] + '"' + (it.type === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+              }).join('') +
+            '</select></div>' +
+          aField('title', 'Judul', it.title, { required: true }) +
+          aField('author', 'Penulis / pencipta', it.author, { required: true }) +
+          aField('publisher', 'Penerbit', it.publisher) +
+          aField('year', 'Tahun terbit', it.year, { required: true, type: 'number' }) +
+          '<div class="afield"><label for="f-category">Kategori</label>' +
+            '<input id="f-category" name="category" list="cat-list" value="' + esc(it.category) + '" required>' +
+            '<datalist id="cat-list">' + cats.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>' +
+          '</div>' +
+          aField('rating', 'Rating (0–5)', it.rating, { type: 'number', step: '0.1' }) +
+          '<div class="afield only-media"><label for="f-duration">Durasi</label>' +
+            '<input id="f-duration" name="duration" value="' + esc(it.duration || '') + '"></div>' +
+        '</div>' +
+        '<div class="afield"><label for="f-synopsis">Sinopsis</label>' +
+          '<textarea id="f-synopsis" name="synopsis" rows="3">' + esc(it.synopsis) + '</textarea></div>' +
+        '<div class="afield only-book"><label for="f-content">Isi cuplikan</label>' +
+          '<textarea id="f-content" name="content" rows="10">' + esc((it.content || []).join('\n\n---\n\n')) + '</textarea>' +
+          '<p class="afield-hint">Pisahkan halaman dengan satu baris berisi <code>---</code>.</p></div>' +
+        '<label class="acheck"><input type="checkbox" name="featured"' + (it.featured ? ' checked' : '') + '>' +
+          ' Tampilkan di carousel beranda</label>' +
+        '<div class="aform-actions">' +
+          '<button class="abtn primary" type="submit">' + (existing ? 'Simpan perubahan' : 'Tambah koleksi') + '</button>' +
+          '<a class="abtn" href="#/admin/koleksi">Batal</a>' +
+        '</div>' +
+      '</form>';
+
+    return {
+      html: adminShell('koleksi', existing ? 'Ubah koleksi' : 'Koleksi baru',
+        existing ? existing.title : 'Isi data koleksi lalu simpan.', body),
+      title: (existing ? 'Ubah' : 'Tambah') + ' koleksi — Admin Pustakaku',
+      mount: function () {
+        var form = document.getElementById('item-form');
+        var typeSel = document.getElementById('f-type');
+
+        function syncType() {
+          var isBook = typeSel.value === 'book';
+          $$('.only-book', form).forEach(function (el) { el.hidden = !isBook; });
+          $$('.only-media', form).forEach(function (el) { el.hidden = isBook; });
+        }
+        typeSel.addEventListener('change', syncType);
+        syncType();
+
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var data = {
+            type: typeSel.value,
+            title: form.title.value,
+            author: form.author.value,
+            publisher: form.publisher.value,
+            year: form.year.value,
+            category: form.category.value,
+            rating: form.rating.value,
+            duration: form.duration.value,
+            synopsis: form.synopsis.value,
+            content: form.content ? form.content.value : '',
+            featured: form.featured.checked
+          };
+          try {
+            if (form.dataset.id) {
+              Store.catalog.update(form.dataset.id, data);
+              toast('Perubahan koleksi disimpan.', 'ok');
+            } else {
+              Store.catalog.create(data);
+              toast('Koleksi baru ditambahkan.', 'ok');
+            }
+            location.hash = '#/admin/koleksi';
+          } catch (err) {
+            toast(err.message || 'Gagal menyimpan koleksi.', 'warn');
+          }
+        });
+      }
+    };
+  }
+
+  function adminAnggota() {
+    var users = Store.admin.users();
+    var me = Store.auth.current();
+    var rows = users.map(function (u) {
+      var isMe = u.id === me.id;
+      return '<tr>' +
+        '<td><div class="tbl-title">' + esc(u.name) +
+          (isMe ? ' <span class="chip chip-me">kamu</span>' : '') + '</div>' +
+          '<div class="tbl-sub">' + esc(u.email) + '</div></td>' +
+        '<td><span class="chip ' + (u.role === 'admin' ? 'chip-admin' : 'chip-me') + '">' +
+          (u.role === 'admin' ? 'Admin' : 'Anggota') + '</span></td>' +
+        '<td class="col-md">' + fmtDate(u.joined) + '</td>' +
+        '<td class="col-md">' + u.loans + '</td>' +
+        '<td class="col-md">' + u.finished + '</td>' +
+        '<td>' + (u.blocked
+          ? '<span class="chip chip-block">Diblokir</span>'
+          : '<span class="chip chip-ok">Aktif</span>') + '</td>' +
+        '<td class="tbl-actions">' +
+          (u.role === 'admin' || isMe ? '<span class="tbl-na">—</span>' :
+            '<button class="abtn sm" data-action="admin-block" data-id="' + u.id + '" data-blocked="' + (u.blocked ? 0 : 1) + '">' +
+              (u.blocked ? 'Aktifkan' : 'Blokir') + '</button>' +
+            '<button class="abtn sm danger" data-action="admin-del-user" data-id="' + u.id + '">Hapus</button>') +
+        '</td></tr>';
+    }).join('');
+
+    var body = '<div class="admin-toolbar"><span class="admin-count" style="margin:0">' +
+      users.length + ' akun terdaftar</span></div>' +
+      '<div class="panel table-wrap"><table class="atable"><thead><tr>' +
+        '<th>Nama</th><th>Peran</th>' +
+        '<th class="col-md">Bergabung</th><th class="col-md">Pinjam</th><th class="col-md">Selesai</th>' +
+        '<th>Status</th><th>Aksi</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+
+    return {
+      html: adminShell('anggota', 'Anggota', 'Kelola akun yang mendaftar di Pustakaku.', body),
+      title: 'Anggota — Admin Pustakaku',
+      mount: function () {}
+    };
+  }
+
+  function adminPinjaman() {
+    var rows = Store.admin.loans();
+    var body = rows.length
+      ? '<div class="panel table-wrap"><table class="atable"><thead><tr>' +
+          '<th>Anggota</th><th>Koleksi</th>' +
+          '<th class="col-md">Dipinjam</th><th class="col-md">Batas</th><th>Status</th><th>Aksi</th>' +
+        '</tr></thead><tbody>' + rows.map(function (l) {
+          var d = daysLeft(l.dueAt);
+          return '<tr>' +
+            '<td><div class="tbl-title">' + esc(l.userName) + '</div>' +
+              '<div class="tbl-sub">' + esc(l.email) + '</div></td>' +
+            '<td>' + esc(l.item.title) + '</td>' +
+            '<td class="col-md">' + fmtDate(l.borrowedAt) + '</td>' +
+            '<td class="col-md">' + fmtDate(l.dueAt) + '</td>' +
+            '<td><span class="badge ' + d.kind + '">' + esc(d.text) + '</span></td>' +
+            '<td class="tbl-actions">' +
+              '<button class="abtn sm" data-action="admin-return-loan" data-id="' + l.userId + '" data-item="' + l.itemId + '">' +
+                'Kembalikan</button>' +
+            '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '<div class="panel panel-empty">Belum ada pinjaman aktif.</div>';
+
+    return {
+      html: adminShell('pinjaman', 'Pinjaman', rows.length + ' pinjaman sedang berjalan.', body),
+      title: 'Pinjaman — Admin Pustakaku',
+      mount: function () {}
+    };
+  }
+
+  function adminFeed() {
+    var posts = Store.admin.feed();
+    var body = posts.length
+      ? '<div class="admin-feed">' + posts.map(function (p) {
+          return '<article class="afeed-item">' +
+            '<span class="avatar ' + p.tone + '">' + esc(p.initials) + '</span>' +
+            '<div class="afeed-main">' +
+              '<div class="afeed-top"><strong>' + esc(p.name) + '</strong>' +
+                '<span class="afeed-act">' + esc(p.action) + ' · ' + esc(p.item.title) + '</span>' +
+                '<time>' + esc(relTime(p.ts)) + '</time></div>' +
+              '<div class="afeed-meta">' + p.likeCount + ' suka · ' + p.comments.length + ' komentar' +
+                (p.seed ? ' · <span class="chip chip-seed">contoh</span>' : '') + '</div>' +
+            '</div>' +
+            '<button class="abtn sm danger" data-action="admin-del-post" data-id="' + p.id + '">Hapus</button>' +
+          '</article>';
+        }).join('') + '</div>'
+      : '<div class="panel panel-empty">Belum ada postingan di lini masa.</div>';
+
+    return {
+      html: adminShell('lini-masa', 'Lini Masa', 'Moderasi aktivitas anggota.', body),
+      title: 'Lini Masa — Admin Pustakaku',
+      mount: function () {}
+    };
+  }
+
+  function viewAdminRoute(seg) {
+    var page = seg[0] || 'dasbor';
+    if (page === 'dasbor') return adminDash();
+    if (page === 'koleksi' && seg[1] === 'baru') return adminItemForm(null);
+    if (page === 'koleksi' && seg[1]) return adminItemForm(seg[1]);
+    if (page === 'koleksi') return adminKoleksi();
+    if (page === 'anggota') return adminAnggota();
+    if (page === 'pinjaman') return adminPinjaman();
+    if (page === 'lini-masa') return adminFeed();
+    return notFound();
+  }
+
   /* ------------------------------------------------------------------ router */
 
   function parseHash() {
@@ -816,6 +1165,7 @@
     var name = seg[0] || 'beranda';
     var user = Store.auth.current();
     var loggedIn = !!user;
+    var isAdmin = loggedIn && user.role === 'admin';
     var guarded = { 'lini-masa': 1, 'rak': 1, 'profil': 1 };
 
     if (guarded[name] && !loggedIn) {
@@ -823,12 +1173,17 @@
       return;
     }
     if ((name === 'masuk' || name === 'daftar') && loggedIn) {
-      location.hash = '#/beranda';
+      location.hash = isAdmin ? '#/admin' : '#/beranda';
+      return;
+    }
+    if (name === 'admin' && !isAdmin) {
+      location.hash = loggedIn ? '#/beranda' : '#/masuk';
       return;
     }
 
     var out;
-    if (name === 'beranda') out = viewHome();
+    if (name === 'admin') out = viewAdminRoute(seg.slice(1));
+    else if (name === 'beranda') out = viewHome();
     else if (name === 'cari') out = viewSearch(parsed.params.get('q') || '');
     else if (name === 'item') out = viewItem(seg[1]);
     else if (name === 'baca') out = viewReader(seg[1]);
@@ -844,6 +1199,7 @@
 
     updateChrome(name);
     document.body.classList.toggle('reading', name === 'baca');
+    document.body.classList.toggle('admin-mode', name === 'admin');
     if (lastRoute !== name) window.scrollTo(0, 0);
     lastRoute = name;
 
@@ -855,6 +1211,7 @@
   function updateChrome(routeName) {
     var user = Store.auth.current();
 
+    avatarBtn.classList.toggle('is-admin', !!user && user.role === 'admin');
     avatarBtn.innerHTML = user
       ? esc(initialsOf(user.name))
       : '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.6 20c.9-3.5 3.9-5.4 7.4-5.4s6.5 1.9 7.4 5.4"/></svg>';
@@ -866,6 +1223,9 @@
           '<strong>' + esc(user.name) + '</strong>' +
           '<span class="pop-mail">' + esc(user.email) + '</span>' +
         '</div>' +
+        (user.role === 'admin'
+          ? '<a class="pop-cta pop-cta-admin" href="#/admin" data-action="close-pop">Buka panel admin</a>'
+          : '') +
         '<a class="pop-cta" href="#/profil" data-action="close-pop">Lihat profil</a>' +
         '<div class="pop-quick">' +
           '<a href="#/rak" data-action="close-pop"><span class="qico">▤</span>Rak Pinjam</a>' +
@@ -1068,6 +1428,64 @@
           return;
         }
 
+        case 'admin-del-item': {
+          var item = Store.catalog.get(id);
+          var sureItem = await confirmDialog({
+            title: 'Hapus koleksi?',
+            message: '“' + (item ? item.title : 'Koleksi') + '” akan dihapus dari katalog, termasuk dari rak pinjam anggota.',
+            confirmText: 'Hapus',
+            danger: true
+          });
+          if (!sureItem) return;
+          Store.catalog.remove(id);
+          toast('Koleksi dihapus.', 'ok');
+          render();
+          return;
+        }
+
+        case 'admin-del-user': {
+          var sureUser = await confirmDialog({
+            title: 'Hapus anggota?',
+            message: 'Akun beserta seluruh pinjaman dan riwayatnya akan dihapus permanen.',
+            confirmText: 'Hapus akun',
+            danger: true
+          });
+          if (!sureUser) return;
+          Store.admin.removeUser(id);
+          toast('Anggota dihapus.', 'ok');
+          render();
+          return;
+        }
+
+        case 'admin-block': {
+          var blocked = trigger.dataset.blocked === '1';
+          Store.admin.setBlocked(id, blocked);
+          toast(blocked ? 'Anggota diblokir.' : 'Blokir dibuka.', 'ok');
+          render();
+          return;
+        }
+
+        case 'admin-return-loan': {
+          Store.admin.returnLoan(id, trigger.dataset.item);
+          toast('Pinjaman ditandai kembali.', 'ok');
+          render();
+          return;
+        }
+
+        case 'admin-del-post': {
+          var surePost = await confirmDialog({
+            title: 'Hapus postingan?',
+            message: 'Postingan ini akan hilang dari lini masa semua anggota.',
+            confirmText: 'Hapus',
+            danger: true
+          });
+          if (!surePost) return;
+          Store.admin.removePost(id);
+          toast('Postingan dihapus.', 'ok');
+          render();
+          return;
+        }
+
         case 'play':
           toast('Berkas media contoh belum disertakan di versi ini.');
           return;
@@ -1131,7 +1549,10 @@
 
   window.addEventListener('hashchange', render);
 
-  // buka halaman pertama
-  if (!location.hash) location.hash = '#/beranda';
-  render();
+  // buka halaman pertama (akun admin bawaan dibuat sekali di sini)
+  (async function boot() {
+    try { await Store.auth.ensureAdmin(); } catch (e) { /* diabaikan */ }
+    if (!location.hash) location.hash = '#/beranda';
+    render();
+  })();
 })();

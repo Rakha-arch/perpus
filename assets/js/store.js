@@ -15,6 +15,7 @@ window.Store = (function () {
   var DB_VERSION = 2;
 
   var SEED = window.SEED || { categories: [], items: [], community: [] };
+  var ADMIN_SEED = SEED.admin || { name: 'Administrator', email: 'admin@pustakaku.id', password: 'admin123' };
   var COMMUNITY = SEED.community || [];
 
   var DAY = 86400000;
@@ -159,6 +160,13 @@ window.Store = (function () {
     return db.users[id];
   }
 
+  /** Membuat akun admin bawaan sekali saja (kata sandi perlu di-hash async). */
+  async function ensureAdmin() {
+    var has = Object.keys(db.users).some(function (k) { return db.users[k].role === 'admin'; });
+    if (has) return null;
+    return createUser({ name: ADMIN_SEED.name, email: ADMIN_SEED.email, password: ADMIN_SEED.password, role: 'admin' });
+  }
+
   var auth = {
     async register(input) {
       var name = String(input.name || '').trim();
@@ -217,7 +225,10 @@ window.Store = (function () {
       delete db.data[u.id];
       save();
       localStorage.removeItem(SESSION_KEY);
-    }
+    },
+
+    ensureAdmin: ensureAdmin,
+    adminSeed: ADMIN_SEED
   };
 
   /* ---------- katalog ---------- */
@@ -591,6 +602,125 @@ window.Store = (function () {
     }
   };
 
+  /* ---------- panel admin ---------- */
+
+  var admin = {
+    stats() {
+      requireAdmin();
+      var books = 0, videos = 0, audios = 0;
+      db.items.forEach(function (it) {
+        if (it.type === 'book') books++;
+        else if (it.type === 'video') videos++;
+        else audios++;
+      });
+      var activeLoans = 0, users = 0, admins = 0;
+      Object.keys(db.users).forEach(function (k) {
+        users++;
+        if (db.users[k].role === 'admin') admins++;
+        activeLoans += dataOf(k).loans.length;
+      });
+      return {
+        items: db.items.length, books: books, videos: videos, audios: audios,
+        users: users, admins: admins, activeLoans: activeLoans,
+        posts: buildFeed().length
+      };
+    },
+
+    users() {
+      requireAdmin();
+      return Object.keys(db.users).map(function (k) {
+        var u = db.users[k], d = dataOf(k);
+        return {
+          id: u.id, name: u.name, email: u.email, role: u.role || 'user',
+          joined: u.joined, blocked: !!u.blocked,
+          loans: d.loans.length,
+          finished: Object.keys(d.reads).filter(function (r) { return d.reads[r].finishedAt; }).length,
+          posts: d.posts.length
+        };
+      }).sort(function (a, b) { return a.joined - b.joined; });
+    },
+
+    setBlocked(userId, blocked) {
+      var me = requireAdmin();
+      if (userId === me.id) throw new Error('Tidak bisa memblokir akun sendiri.');
+      var u = db.users[userId];
+      if (!u) throw new Error('Anggota tidak ditemukan.');
+      if (u.role === 'admin') throw new Error('Akun admin tidak bisa diblokir.');
+      u.blocked = !!blocked;
+      save();
+      return publicUser(u);
+    },
+
+    removeUser(userId) {
+      var me = requireAdmin();
+      if (userId === me.id) throw new Error('Tidak bisa menghapus akun sendiri.');
+      var u = db.users[userId];
+      if (!u) throw new Error('Anggota tidak ditemukan.');
+      if (u.role === 'admin') throw new Error('Akun admin tidak bisa dihapus.');
+      delete db.users[userId];
+      delete db.data[userId];
+      save();
+      return true;
+    },
+
+    loans() {
+      requireAdmin();
+      var rows = [];
+      Object.keys(db.users).forEach(function (uid) {
+        var u = db.users[uid], d = dataOf(uid);
+        d.loans.forEach(function (l) {
+          var item = catalog.get(l.itemId);
+          if (!item) return;
+          rows.push({
+            userId: uid, userName: u.name, email: u.email,
+            itemId: l.itemId, item: item,
+            borrowedAt: l.borrowedAt, dueAt: l.dueAt
+          });
+        });
+      });
+      return rows.sort(function (a, b) { return a.dueAt - b.dueAt; });
+    },
+
+    returnLoan(userId, itemId) {
+      requireAdmin();
+      var d = dataOf(userId);
+      var idx = -1;
+      d.loans.forEach(function (l, i) { if (l.itemId === itemId) idx = i; });
+      if (idx < 0) throw new Error('Pinjaman tidak ditemukan.');
+      var loan = d.loans.splice(idx, 1)[0];
+      d.history.unshift({ itemId: itemId, borrowedAt: loan.borrowedAt, returnedAt: Date.now() });
+      addPost(d, 'Mengembalikan', itemId);
+      save();
+      return true;
+    },
+
+    feed() {
+      requireAdmin();
+      return buildFeed();
+    },
+
+    removePost(postId) {
+      requireAdmin();
+      var removed = false;
+      Object.keys(db.data).forEach(function (uid) {
+        var d = db.data[uid];
+        var before = d.posts.length;
+        d.posts = d.posts.filter(function (p) { return p.id !== postId; });
+        if (d.posts.length !== before) removed = true;
+      });
+      if (!removed && db.hiddenPosts.indexOf(postId) === -1) db.hiddenPosts.push(postId);
+      save();
+      return true;
+    },
+
+    resetCatalog() {
+      requireAdmin();
+      db.items = SEED.items.slice();
+      save();
+      return db.items.length;
+    }
+  };
+
   /* ---------- tema ---------- */
 
   var theme = {
@@ -616,6 +746,7 @@ window.Store = (function () {
     favorites: favorites,
     social: social,
     profile: profile,
+    admin: admin,
     theme: theme,
     initialsOf: initialsOf,
     resetAll: resetAll,

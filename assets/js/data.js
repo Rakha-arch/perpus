@@ -6,6 +6,10 @@
 window.SEED = {
   categories: ['Anak', 'Bahasa', 'Bisnis', 'Literasi', 'Sains', 'Sejarah', 'Seni', 'Sastra', 'Sosial'],
 
+  /* Akun admin bawaan. Dibuat otomatis sekali saat aplikasi pertama dibuka.
+     Ganti di sini sebelum dipakai, atau ubah kata sandinya lewat panel admin. */
+  admin: { name: 'Administrator', email: 'admin@pustakaku.id', password: 'admin123' },
+
   items: [
     {
       id: 'b01', type: 'book', title: 'Jejak di Balik Hujan', author: 'Nur Aisyah',
